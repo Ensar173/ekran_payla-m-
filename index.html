@@ -91,6 +91,25 @@
 const $ = id => document.getElementById(id);
 const ONEK = 'ekranpay-v1-';
 const durum = t => $('durum').textContent = t;
+const METERED = 'https://ekranpaylasicamlutfen31zenci.metered.live/api/v1/turn/credentials?apiKey=bb0bd551c2fc4ebd5a7b137088ef5139482d';
+const YEDEK_ICE = [{ urls: 'stun:stun.l.google.com:19302' }];
+
+// TURN bilgilerini Metered'den al; olmazsa sadece STUN ile devam et
+async function ayarAl() {
+  try {
+    const c = new AbortController();
+    const z = setTimeout(() => c.abort(), 6000);
+    const r = await fetch(METERED, { signal: c.signal });
+    clearTimeout(z);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const liste = await r.json();
+    if (!Array.isArray(liste) || !liste.length) throw new Error('boş liste');
+    return { config: { iceServers: liste } };
+  } catch (e) {
+    console.warn('TURN alınamadı, yalnızca STUN kullanılacak', e);
+    return { config: { iceServers: YEDEK_ICE } };
+  }
+}
 const izleyiciler = new Map(); // bağlantı -> RTCPeerConnection
 let peer = null, akis = null, izlePc = null, sayac = null;
 
@@ -139,7 +158,9 @@ async function paylasimBaslat() {
   durum('Kod hazırlanıyor...');
 
   const kod = kodUret();
-  peer = new Peer(ONEK + kod);
+  const AYAR = await ayarAl();
+  if (!akis) return; // bu arada paylaşım durdurulduysa
+  peer = new Peer(ONEK + kod, AYAR);
   peer.on('open', () => {
     $('kod').textContent = kod;
     $('yayin').hidden = false;
@@ -227,7 +248,7 @@ async function paylasanBilgi() {
 }
 
 /* ---------- İZLEYEN ---------- */
-function izle() {
+async function izle() {
   const kod = $('giris').value.trim().toUpperCase();
   if (kod.length !== 8) return durum('Kod 8 karakter olmalı.');
   if (!window.Peer) return durum('Bağlantı kütüphanesi yüklenemedi. İnternetini kontrol et.');
@@ -235,7 +256,9 @@ function izle() {
   $('paylasKart').hidden = true;
   $('kontroller').hidden = false;
   durum('Bağlanılıyor...');
-  peer = new Peer();
+  const AYAR = await ayarAl();
+  if ($('kontroller').hidden) return; // bu arada "Ayrıl"a basıldıysa
+  peer = new Peer(undefined, AYAR);
   peer.on('error', e => { sifirla(); durum(e.type === 'peer-unavailable' ? 'Bu kodla açık bir yayın yok.' : 'Hata: ' + e.type); });
   peer.on('open', () => {
     const b = peer.connect(ONEK + kod, { reliable: true, serialization: 'json' });
