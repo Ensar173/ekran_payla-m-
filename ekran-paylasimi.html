@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ekran Paylaşımı</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #0f1117; color: #e8eaf0; }
+  main { max-width: 1100px; margin: 0 auto; padding: 20px 16px; }
+  h1 { font-size: 22px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+  .card { background: #1a1d27; border: 1px solid #2a2f3f; border-radius: 12px; padding: 16px; }
+  label { display: block; margin: 10px 0 4px; font-size: 13px; color: #a5abbd; }
+  select, input, button { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #343a4d; background: #11141c; color: inherit; font-size: 15px; }
+  button { margin-top: 12px; background: #4f6df5; border: 0; cursor: pointer; font-weight: 600; }
+  button.gri { background: #343a4d; }
+  button:disabled { opacity: .5; cursor: default; }
+  #kod { font: 700 28px ui-monospace, monospace; letter-spacing: 3px; text-align: center; margin: 12px 0 0; user-select: all; }
+  video { width: 100%; max-height: 80vh; background: #000; border-radius: 12px; margin-top: 16px; }
+  #durum { min-height: 22px; color: #ffd479; }
+  #bilgi { font: 13px ui-monospace, monospace; color: #8fe3a7; white-space: pre-line; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Ekran Paylaşımı</h1>
+  <p id="durum" role="status"></p>
+
+  <div class="cards">
+    <section class="card" id="paylasKart">
+      <h2>Ekranımı paylaş</h2>
+      <label for="cozunurluk">Çözünürlük</label>
+      <select id="cozunurluk">
+        <option value="0">Ekranın kendi çözünürlüğü (en yüksek)</option>
+        <option value="1440">1440p</option>
+        <option value="1080">1080p</option>
+        <option value="720">720p</option>
+      </select>
+      <label for="fps">Kare hızı (FPS)</label>
+      <select id="fps"><option>120</option><option selected>60</option><option>30</option></select>
+      <label for="bit">En yüksek bit hızı (yükleme hızından düşük seç)</label>
+      <select id="bit">
+        <option value="100">100 Mbps (yerel ağ / çok hızlı internet)</option>
+        <option value="50">50 Mbps</option>
+        <option value="25" selected>25 Mbps</option>
+        <option value="12">12 Mbps</option>
+        <option value="6">6 Mbps</option>
+      </select>
+      <label for="tur">Ne paylaşıyorsun?</label>
+      <select id="tur">
+        <option value="motion">Oyun / video (akıcılık öncelikli)</option>
+        <option value="detail">Yazı / kod / tasarım (netlik öncelikli)</option>
+      </select>
+      <label for="codec">Video kodeği</label>
+      <select id="codec">
+        <option value="H264">H264 (genelde en düşük gecikme)</option>
+        <option value="VP9">VP9</option>
+        <option value="AV1">AV1 (güçlü bilgisayar ister)</option>
+        <option value="VP8">VP8</option>
+      </select>
+      <button id="paylas">Paylaşımı başlat</button>
+      <div id="yayin" hidden>
+        <div id="kod"></div>
+        <button id="kopyala" class="gri">Kodu kopyala</button>
+        <p id="sayi">İzleyen: 0</p>
+        <button id="durdur" class="gri">Paylaşımı durdur</button>
+      </div>
+    </section>
+
+    <section class="card" id="izleKart">
+      <h2>Arkadaşımı izle</h2>
+      <label for="giris">Arkadaşının gönderdiği kod</label>
+      <input id="giris" maxlength="8" autocomplete="off" placeholder="ÖRN: K7M2QX9P">
+      <button id="baglan">Bağlan</button>
+    </section>
+  </div>
+
+  <video id="video" autoplay playsinline hidden></video>
+  <div id="kontroller" hidden>
+    <button id="tam">Tam ekran</button>
+    <button id="ses" class="gri" hidden>Sesi aç</button>
+    <button id="ayril" class="gri">Ayrıl</button>
+  </div>
+  <p id="bilgi"></p>
+</main>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const ONEK = 'ekranpay-v1-';
+const durum = t => $('durum').textContent = t;
+const izleyiciler = new Map(); // bağlantı -> RTCPeerConnection
+let peer = null, akis = null, izlePc = null, sayac = null;
+
+function kodUret() {
+  const h = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  return Array.from(crypto.getRandomValues(new Uint8Array(8)), n => h[n % h.length]).join('');
+}
+
+// Mesajları geliş sırasıyla işle (ICE adayı, açıklamadan önce işlenmesin)
+function sirali(baglanti, isle) {
+  let zincir = Promise.resolve();
+  baglanti.on('data', m => {
+    zincir = zincir.then(() => isle(m)).catch(e => { console.error(e); durum('Bağlantı hatası: ' + e.message); });
+  });
+}
+
+function yeniPc(baglanti) {
+  const pc = new RTCPeerConnection(peer.options.config);
+  pc.onicecandidate = e => { if (e.candidate && baglanti.open) baglanti.send({ aday: e.candidate.toJSON() }); };
+  return pc;
+}
+
+/* ---------- PAYLAŞAN ---------- */
+async function paylasimBaslat() {
+  if (!navigator.mediaDevices?.getDisplayMedia) return durum('Bu tarayıcı ekran paylaşamıyor. Bilgisayarda Chrome veya Edge kullan.');
+  if (!window.Peer) return durum('Bağlantı kütüphanesi yüklenemedi. İnternetini kontrol et.');
+  const y = Number($('cozunurluk').value);
+  const fps = Number($('fps').value);
+  const video = { frameRate: { ideal: fps, max: fps } };
+  if (y) { video.height = { max: y }; }
+  $('paylas').disabled = true;
+  try {
+    akis = await navigator.mediaDevices.getDisplayMedia({
+      video,
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2 }
+    });
+  } catch (e) {
+    $('paylas').disabled = false;
+    return durum('Paylaşım başlatılamadı: ' + e.message);
+  }
+  const iz = akis.getVideoTracks()[0];
+  iz.contentHint = $('tur').value;
+  iz.onended = sifirla;
+  $('izleKart').hidden = true;
+  $('codec').disabled = $('cozunurluk').disabled = true;
+  durum('Kod hazırlanıyor...');
+
+  const kod = kodUret();
+  peer = new Peer(ONEK + kod);
+  peer.on('open', () => {
+    $('kod').textContent = kod;
+    $('yayin').hidden = false;
+    durum('Kodu arkadaşına gönder.');
+  });
+  peer.on('connection', izleyiciEkle);
+  peer.on('error', e => {
+    if ($('yayin').hidden) sifirla(); // kod alınamadıysa baştan denenebilsin
+    durum('Sunucu hatası: ' + e.type);
+  });
+  sayac = setInterval(paylasanBilgi, 1000);
+}
+
+function izleyiciEkle(baglanti) {
+  baglanti.on('open', async () => {
+    const pc = yeniPc(baglanti);
+    izleyiciler.set(baglanti, pc);
+    sirali(baglanti, async m => {
+      if (m.cevap) { await pc.setRemoteDescription(m.cevap); await ayarUygula(pc); }
+      if (m.aday) await pc.addIceCandidate(m.aday);
+    });
+    pc.onconnectionstatechange = () => {
+      if (['failed', 'closed'].includes(pc.connectionState)) izleyiciSil(baglanti);
+      sayiGuncelle();
+    };
+    for (const iz of akis.getTracks()) {
+      const t = pc.addTransceiver(iz, { direction: 'sendonly', streams: [akis] });
+      if (iz.kind === 'video') kodekSec(t, $('codec').value);
+    }
+    await pc.setLocalDescription(await pc.createOffer());
+    baglanti.send({ teklif: pc.localDescription.toJSON() });
+  });
+  baglanti.on('close', () => izleyiciSil(baglanti));
+}
+
+function kodekSec(t, ad) {
+  const liste = RTCRtpSender.getCapabilities?.('video')?.codecs;
+  if (!liste || !t.setCodecPreferences) return;
+  // Seçilen kodek öne; H264'te High profil öncelikli. Diğerleri yedek kalır.
+  const puan = c => c.mimeType.toLowerCase() !== 'video/' + ad.toLowerCase() ? 2
+    : /profile-level-id=64/i.test(c.sdpFmtpLine || '') ? 0 : 1;
+  try { t.setCodecPreferences([...liste].sort((a, b) => puan(a) - puan(b))); }
+  catch (e) { console.warn('Kodek tercihi uygulanamadı', e); }
+}
+
+async function ayarUygula(pc) {
+  for (const s of pc.getSenders()) {
+    if (!s.track) continue;
+    const p = s.getParameters();
+    if (!p.encodings?.length) continue;
+    const e = p.encodings[0];
+    if (s.track.kind === 'video') {
+      e.maxBitrate = Number($('bit').value) * 1e6;
+      e.maxFramerate = Number($('fps').value);
+      e.scaleResolutionDownBy = 1;
+      e.priority = e.networkPriority = 'high';
+      p.degradationPreference = $('tur').value === 'motion' ? 'maintain-framerate' : 'maintain-resolution';
+    } else {
+      e.maxBitrate = 510000;
+    }
+    try { await s.setParameters(p); } catch (err) { console.warn(err); }
+  }
+}
+
+function izleyiciSil(baglanti) {
+  const pc = izleyiciler.get(baglanti);
+  if (!pc) return;
+  izleyiciler.delete(baglanti);
+  pc.close();
+  baglanti.close();
+  sayiGuncelle();
+}
+
+function sayiGuncelle() {
+  const n = [...izleyiciler.values()].filter(p => p.connectionState === 'connected').length;
+  $('sayi').textContent = 'İzleyen: ' + n;
+}
+
+async function paylasanBilgi() {
+  const pc = izleyiciler.values().next().value;
+  if (!pc) return $('bilgi').textContent = '';
+  const r = await istatistik(pc, 'outbound-rtp');
+  if (r) $('bilgi').textContent = r.metin + (r.v.qualityLimitationReason && r.v.qualityLimitationReason !== 'none'
+    ? '\nKaliteyi sınırlayan: ' + ({ cpu: 'işlemci', bandwidth: 'internet hızı' }[r.v.qualityLimitationReason] || 'diğer') : '');
+}
+
+/* ---------- İZLEYEN ---------- */
+function izle() {
+  const kod = $('giris').value.trim().toUpperCase();
+  if (kod.length !== 8) return durum('Kod 8 karakter olmalı.');
+  if (!window.Peer) return durum('Bağlantı kütüphanesi yüklenemedi. İnternetini kontrol et.');
+  $('baglan').disabled = true;
+  $('paylasKart').hidden = true;
+  $('kontroller').hidden = false;
+  durum('Bağlanılıyor...');
+  peer = new Peer();
+  peer.on('error', e => { sifirla(); durum(e.type === 'peer-unavailable' ? 'Bu kodla açık bir yayın yok.' : 'Hata: ' + e.type); });
+  peer.on('open', () => {
+    const b = peer.connect(ONEK + kod, { reliable: true, serialization: 'json' });
+    sirali(b, async m => {
+      if (m.teklif) {
+        izlePc = yeniPc(b);
+        izlePc.ontrack = goruntuGeldi;
+        izlePc.onconnectionstatechange = () => {
+          const s = izlePc?.connectionState;
+          if (s === 'connected') durum('Bağlandı.');
+          if (s === 'failed') durum('Bağlantı kurulamadı. Farklı bir ağ deneyin (ör. telefon interneti).');
+        };
+        await izlePc.setRemoteDescription(m.teklif);
+        const c = await izlePc.createAnswer();
+        c.sdp = sdpIyilestir(c.sdp);
+        await izlePc.setLocalDescription(c);
+        b.send({ cevap: { type: c.type, sdp: c.sdp } });
+      }
+      if (m.aday && izlePc) await izlePc.addIceCandidate(m.aday);
+    });
+    b.on('close', () => { sifirla(); durum('Yayın sona erdi.'); });
+  });
+  sayac = setInterval(async () => {
+    if (!izlePc) return;
+    const r = await istatistik(izlePc, 'inbound-rtp');
+    if (r) $('bilgi').textContent = r.metin;
+  }, 1000);
+}
+
+// Stereo ve yüksek kaliteli ses; video yüksek bit hızıyla başlasın
+function sdpIyilestir(sdp) {
+  const opus = sdp.match(/a=rtpmap:(\d+) opus\//i)?.[1];
+  const videoTipleri = [...sdp.matchAll(/a=rtpmap:(\d+) (?:H264|VP8|VP9|AV1)\//gi)].map(m => m[1]);
+  return sdp.replace(/a=fmtp:(\d+) ([^\r\n]*)/g, (satir, tip, deger) => {
+    if (tip === opus) return satir + ';stereo=1;sprop-stereo=1;maxaveragebitrate=510000';
+    if (videoTipleri.includes(tip)) return satir + ';x-google-start-bitrate=10000';
+    return satir;
+  });
+}
+
+function goruntuGeldi(e) {
+  // Alıcı tamponunu en aza indir = daha az gecikme
+  if ('jitterBufferTarget' in e.receiver) e.receiver.jitterBufferTarget = 0;
+  if ('playoutDelayHint' in e.receiver) e.receiver.playoutDelayHint = 0;
+  const v = $('video');
+  if (v.srcObject !== e.streams[0]) v.srcObject = e.streams[0];
+  v.hidden = false;
+  v.play().catch(err => {
+    if (err.name !== 'NotAllowedError') return;
+    v.muted = true; $('ses').hidden = false; v.play().catch(console.warn);
+  });
+}
+
+/* ---------- ORTAK ---------- */
+const onceki = new WeakMap();
+async function istatistik(pc, tip) {
+  const rapor = await pc.getStats();
+  let v, rtt;
+  rapor.forEach(x => {
+    if (x.type === tip && x.kind === 'video') v = x;
+    if (x.type === 'candidate-pair' && x.nominated && x.state === 'succeeded') rtt = x.currentRoundTripTime;
+  });
+  if (!v) return null;
+  const bayt = v.bytesSent ?? v.bytesReceived, o = onceki.get(pc);
+  onceki.set(pc, { bayt, t: v.timestamp, gecikme: v.jitterBufferDelay, adet: v.jitterBufferEmittedCount });
+  const mbps = o ? ((bayt - o.bayt) * 8 / (v.timestamp - o.t) / 1000).toFixed(1) : '...';
+  let metin = `${v.frameWidth || '?'}x${v.frameHeight || '?'}  ${v.framesPerSecond || 0} FPS  ${mbps} Mbps`;
+  if (rtt != null) metin += `  Ping: ${Math.round(rtt * 1000)} ms`;
+  if (o && v.jitterBufferEmittedCount > o.adet) {
+    metin += `  Tampon: ${Math.round((v.jitterBufferDelay - o.gecikme) / (v.jitterBufferEmittedCount - o.adet) * 1000)} ms`;
+  }
+  return { metin, v };
+}
+
+function sifirla() {
+  clearInterval(sayac);
+  akis?.getTracks().forEach(t => t.stop());
+  izleyiciler.forEach(pc => pc.close());
+  izleyiciler.clear();
+  izlePc?.close();
+  const p = peer;
+  peer = akis = izlePc = null;
+  p?.destroy();
+  $('video').srcObject = null;
+  $('video').muted = false;
+  for (const id of ['video', 'kontroller', 'yayin', 'ses']) $(id).hidden = true;
+  $('paylasKart').hidden = $('izleKart').hidden = false;
+  $('paylas').disabled = $('baglan').disabled = $('codec').disabled = $('cozunurluk').disabled = false;
+  $('bilgi').textContent = '';
+  sayiGuncelle();
+  durum('');
+}
+
+$('paylas').onclick = paylasimBaslat;
+$('baglan').onclick = izle;
+$('giris').onkeydown = e => { if (e.key === 'Enter' && !$('baglan').disabled) izle(); };
+$('durdur').onclick = $('ayril').onclick = sifirla;
+$('kopyala').onclick = () => navigator.clipboard.writeText($('kod').textContent)
+  .then(() => durum('Kod kopyalandı.'), () => durum('Kopyalanamadı, kodu elle seç.'));
+$('tam').onclick = () => {
+  const v = $('video');
+  if (v.requestFullscreen) v.requestFullscreen(); else v.webkitEnterFullscreen?.();
+};
+$('ses').onclick = () => { $('video').muted = false; $('ses').hidden = true; };
+// Ayarlar yayın sırasında da değiştirilebilir
+for (const id of ['bit', 'fps', 'tur']) $(id).onchange = async () => {
+  const iz = akis?.getVideoTracks()[0];
+  if (!iz) return;
+  iz.contentHint = $('tur').value;
+  const f = Number($('fps').value);
+  await iz.applyConstraints({ ...iz.getConstraints(), frameRate: { ideal: f, max: f } }).catch(console.warn);
+  izleyiciler.forEach(ayarUygula);
+};
+</script>
+</body>
+</html>
